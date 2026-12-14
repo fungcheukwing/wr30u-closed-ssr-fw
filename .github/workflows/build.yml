@@ -41,11 +41,27 @@ jobs:
           PROFILE='${{ inputs.profile || 'xiaomi_mi-router-wr30u-112m' }}' \
           JOBS=4 SRC="$RUNNER_TEMP/src" ./build.sh 2>&1 | tee build.log
 
-      - name: Collect log tail
+      - name: Error summary
         if: always()
         run: |
-          tail -c 55000 build.log > log_tail.txt 2>/dev/null || echo 'no build.log' > log_tail.txt
-          wc -c log_tail.txt
+          {
+            echo "==== make *** lines ===="
+            grep -a -E '^make\[[0-9]+\]: \*\*\* ' build.log | tail -40 || true
+            echo ""
+            echo "==== package build failures ===="
+            grep -a -E 'ERROR: package/|Package .* is missing|failed to build|Collected errors|No rule to make target|\*\*\* \[package/' build.log | tail -40 || true
+            echo ""
+            echo "==== compiler errors ===="
+            grep -a -E '(^| )(error:|fatal error:|Error [0-9]+$)' build.log | grep -v -E 'Werror|Wno-error' | tail -40 || true
+            echo ""
+            echo "==== key markers ===="
+            grep -a -E 'closed driver|MISSING in|device selected|refusing|NOT in image' build.log | tail -30 || true
+            echo ""
+            echo "==== last context ===="
+            tail -c 4000 build.log
+          } > error_summary.txt 2>&1 || true
+          wc -c error_summary.txt
+          cat error_summary.txt | head -c 55000
 
       - name: Upload artifact
         if: always()
@@ -54,7 +70,8 @@ jobs:
           name: wr30u-firmware-${{ github.run_number }}
           path: |
             out/*
-            log_tail.txt
+            error_summary.txt
+            build.log
           if-no-files-found: warn
 
       - name: Publish release
@@ -63,5 +80,5 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: WR30U build ${{ github.run_number }}
-          body_path: log_tail.txt
+          body_path: error_summary.txt
           files: out/*
