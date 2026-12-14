@@ -65,16 +65,19 @@ if [ ! -x files/usr/bin/xray ]; then
   unzip -o -q /tmp/xray/x.zip -d /tmp/xray
   install -m 0755 /tmp/xray/xray files/usr/bin/xray
   ls -l files/usr/bin/xray
-  ./files/usr/bin/xray version | head -2 || true
 fi
 
 # ---------------------------------------------------------------- 4. config
+# 21.02 里 DEVICE_* 符号位于 TARGET_MULTI_PROFILE 控制的 choice 中，
+# 关掉 MULTI_PROFILE 会导致设备选择被忽略 -> 用多设备模式只勾选目标设备。
 log "writing seed config"
 cat > .seed.config <<'EOF'
 # ---- target ----
 CONFIG_TARGET_mediatek=y
 CONFIG_TARGET_mediatek_mt7981=y
-CONFIG_TARGET_MULTI_PROFILE=n
+CONFIG_TARGET_MULTI_PROFILE=y
+CONFIG_TARGET_ALL_PROFILES=n
+CONFIG_TARGET_PER_DEVICE_ROOTFS=y
 
 # ---- base ----
 CONFIG_PACKAGE_luci=y
@@ -112,12 +115,21 @@ echo "CONFIG_TARGET_DEVICE_mediatek_mt7981_DEVICE_${PROFILE}=y" >> .seed.config
 cp .seed.config .config
 make defconfig >/dev/null
 
-grep -q "CONFIG_TARGET_DEVICE_mediatek_mt7981_DEVICE_${PROFILE}=y" .config || {
-  echo "!! profile '$PROFILE' not selected"
+if ! grep -q "CONFIG_TARGET_DEVICE_mediatek_mt7981_DEVICE_${PROFILE}=y" .config; then
+  log "first pass lost the device, retrying"
+  echo "CONFIG_TARGET_DEVICE_mediatek_mt7981_DEVICE_${PROFILE}=y" >> .config
+  make defconfig >/dev/null
+fi
+
+if ! grep -q "CONFIG_TARGET_DEVICE_mediatek_mt7981_DEVICE_${PROFILE}=y" .config; then
+  echo "!! profile '$PROFILE' not selected, diagnostics below"
+  grep -E '^CONFIG_TARGET_(mediatek|MULTI|ALL_|PER_DEVICE)' .config || true
+  grep -E '^# CONFIG_TARGET_DEVICE' .config | head -5 || true
   grep -E '^define Device/' target/linux/mediatek/image/mt7981.mk
   exit 1
-}
-log "device selected: $(grep DEVICE_${PROFILE} .config)"
+fi
+log "device selected: $(grep "DEVICE_${PROFILE}" .config | head -1)"
+log "ssr-plus: $(grep -c 'ssr-plus' .config) refs"
 
 # ------------------------------------------------------------- 5. build
 log "downloading sources"
@@ -128,13 +140,14 @@ make -j"$JOBS" V=s
 
 # ------------------------------------------------------------ 6. collect
 log "collecting artifacts"
-find bin/targets/mediatek/mt7981 -maxdepth 1 -type f \( -name '*.bin' -o -name '*.manifest' -o -name 'profiles.json' \) \
+find bin/targets/mediatek/mt7981 -maxdepth 1 -type f \
+  \( -name '*.bin' -o -name '*.manifest' -o -name 'profiles.json' \) \
   -exec cp -v {} "$OUT"/ \;
 
 MANIFEST=$(ls "$OUT"/*.manifest 2>/dev/null | head -1 || true)
 if [ -n "$MANIFEST" ]; then
-  log "verify closed driver: $(grep -c 'mt_wifi' "$MANIFEST" || echo 0) mt_wifi entries"
-  log "verify ssr-plus     : $(grep -c 'ssr-plus' "$MANIFEST" || echo 0) entries"
+  log "closed driver : $(grep -c 'mt_wifi' "$MANIFEST" || true) mt_wifi entries"
+  log "ssr-plus      : $(grep -c 'ssr-plus' "$MANIFEST" || true) entries"
   cp "$MANIFEST" "$OUT/verify.txt"
   grep -E 'mt_wifi|xray|ssr' "$MANIFEST" >> "$OUT/verify.txt" || true
 fi
